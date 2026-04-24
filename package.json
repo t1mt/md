@@ -13,7 +13,7 @@
     "url": "https://github.com/doocs/md/issues"
   },
   "engines": {
-    "node": ">=22.16.0"
+    "node": ">=22.12.0"
   },
   "scripts": {
     "start": "pnpm web dev",
@@ -22,6 +22,8 @@
     "mcp": "pnpm --filter @md/mcp-server",
     "cli": "pnpm --filter @doocs/md-cli",
     "build:cli": "pnpm web build && npx shx rm -rf packages/md-cli/dist && npx shx rm -rf dist/**/*.map && npx shx cp -r apps/web/dist packages/md-cli/ && cd packages/md-cli && npm pack",
+    "build:html-cli": "node src/cli/build.mjs",
+    "pack:md2html-cli": "node src/pack-md2html-cli.mjs",
     "release:cli": "node ./scripts/release.js",
     "lint": "eslint . --fix",
     "type-check": "vue-tsc --build --force",
@@ -37,9 +39,17 @@
     "@antfu/eslint-config": "8.2.0",
     "@types/node": "^25.6.0",
     "archiver": "^7.0.1",
+    "axios": "^1.15.2",
     "cross-env": "^10.1.0",
+    "es-toolkit": "^1.46.0",
+    "esbuild": "^0.28.0",
     "eslint": "^10.2.1",
     "eslint-plugin-format": "^2.0.1",
+    "fflate": "^0.8.2",
+    "front-matter": "^4.0.2",
+    "highlight.js": "^11.11.1",
+    "isomorphic-dompurify": "^3.10.0",
+    "marked": "^18.0.2",
     "npm-run-all2": "^8.0.4",
     "prettier": "2.8.8",
     "shx": "^0.4.0",
