@@ -18,14 +18,15 @@ h1 {
 
 /* ==================== 二级标题 ==================== */
 h2 {
-  display: table;
-  padding: 0 0.2em;
-  margin: 4em auto 2em;
-  color: #fff;
-  background: var(--md-primary-color);
+  display: block;
+  padding: 0 0 0.3em;
+  margin: 4em 0 2em;
+  color: var(--md-primary-color);
+  background: transparent;
+  border-bottom: 2px solid var(--md-primary-color);
   font-size: calc(var(--md-font-size) * 1.2);
   font-weight: bold;
-  text-align: center;
+  text-align: left;
 }
 
 /* ==================== 三级标题 ==================== */

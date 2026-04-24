@@ -5,6 +5,10 @@
 
 import { SELECTOR_MAPPING } from './selectorMapping'
 
+function stripCssComments(css: string): string {
+  return css.replace(/\/\*[\s\S]*?\*\//g, ``)
+}
+
 /**
  * 给 CSS 添加作用域前缀，并使用映射表转换旧选择器
  * @param css - 原始 CSS 字符串
@@ -12,8 +16,10 @@ import { SELECTOR_MAPPING } from './selectorMapping'
  * @returns 添加作用域后的 CSS
  */
 export function wrapCSSWithScope(css: string, scope: string = `#output`): string {
+  const sanitizedCSS = stripCssComments(css)
+
   // 处理每个 CSS 规则
-  return css.replace(
+  return sanitizedCSS.replace(
     /([^{}]+)\{([^}]*)\}/g,
     (match, selectors, properties) => {
       // 跳过 @规则（如 @keyframes, @media）和 :root
