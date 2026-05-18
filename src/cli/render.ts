@@ -9,6 +9,11 @@ import { CLI_THEME_OVERRIDES } from './theme-overrides'
 setupCliGlobals()
 
 type ThemeName = keyof typeof themeMap
+const CLASSIC_BLUE = `#0F4C81`
+const CLI_THEME_PRIMARY_COLORS: Partial<Record<ThemeName, string>> = {
+  default: CLASSIC_BLUE,
+  grace: CLASSIC_BLUE,
+}
 
 const WECHAT_COLOR_REPLACEMENTS = [
   [/hsl\(var\(--foreground\)\)/g, `#3f3f3f`],
@@ -25,6 +30,7 @@ export interface RenderOptions {
   citeStatus?: boolean
   countStatus?: boolean
   full?: boolean
+  wechat?: boolean
 }
 
 function setupCliGlobals() {
@@ -65,11 +71,18 @@ function buildThemeCSS(theme: ThemeName, primaryColor: string, fontSize: string,
   return normalizeWeChatCSS(processCSS(combined))
 }
 
-function renderFullDocument(markdown: string, html: string, theme: ThemeName, primaryColor: string, fontSize: string, fontFamily: string): string {
+function resolvePrimaryColor(theme: ThemeName, primaryColor?: string) {
+  if (primaryColor && primaryColor !== defaultStyleConfig.primaryColor)
+    return primaryColor
+
+  return CLI_THEME_PRIMARY_COLORS[theme] ?? primaryColor ?? defaultStyleConfig.primaryColor
+}
+
+function renderDocumentShell(markdown: string, html: string, theme: ThemeName, primaryColor: string, fontSize: string, fontFamily: string): string {
   const title = extractTitle(markdown)
   const css = buildThemeCSS(theme, primaryColor, fontSize, fontFamily)
 
-  const documentHtml = `<!DOCTYPE html>
+  return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
@@ -81,14 +94,34 @@ function renderFullDocument(markdown: string, html: string, theme: ThemeName, pr
   <div id="output">${html}</div>
 </body>
 </html>`
+}
 
-  return compactRenderedDocument(documentHtml)
+function renderFullDocument(markdown: string, html: string, theme: ThemeName, primaryColor: string, fontSize: string, fontFamily: string): string {
+  return compactRenderedDocument(renderDocumentShell(markdown, html, theme, primaryColor, fontSize, fontFamily))
+}
+
+function renderWeChatFragment(markdown: string, html: string, theme: ThemeName, primaryColor: string, fontSize: string, fontFamily: string): string {
+  const title = extractTitle(markdown)
+  const dom = new JSDOM(renderDocumentShell(markdown, html, theme, primaryColor, fontSize, fontFamily), {
+    pretendToBeVisual: true,
+  })
+  const { document } = dom.window
+  const head = document.querySelector(`head`)
+  const output = document.querySelector(`#output`)
+  if (!head || !output)
+    return html
+
+  moveEmbeddedStylesToHead(document, head, output)
+  inlineStylesForWeChat(dom.window, output)
+  enforceWeChatThemeAccents(output, primaryColor)
+  stripWeChatOnlyAttributes(output)
+  return `<title>${escapeHtml(title)}</title>${output.outerHTML}`
 }
 
 export function render(markdown: string, options: RenderOptions = {}): string {
   const {
     theme = `default`,
-    primaryColor = defaultStyleConfig.primaryColor,
+    primaryColor,
     fontSize = defaultStyleConfig.fontSize,
     fontFamily = defaultStyleConfig.fontFamily,
     isMacCodeBlock = false,
@@ -96,6 +129,7 @@ export function render(markdown: string, options: RenderOptions = {}): string {
     citeStatus = false,
     countStatus = false,
     full = false,
+    wechat = false,
   } = options
 
   const renderer = initRenderer({
@@ -107,11 +141,15 @@ export function render(markdown: string, options: RenderOptions = {}): string {
 
   const { html: baseHtml, readingTime } = renderMarkdown(markdown, renderer)
   const html = postProcessHtml(baseHtml, readingTime, renderer)
+  const resolvedPrimaryColor = resolvePrimaryColor(theme, primaryColor)
+
+  if (wechat)
+    return renderWeChatFragment(markdown, html, theme, resolvedPrimaryColor, fontSize, fontFamily)
 
   if (!full)
     return html
 
-  return renderFullDocument(markdown, html, theme, primaryColor, fontSize, fontFamily)
+  return renderFullDocument(markdown, html, theme, resolvedPrimaryColor, fontSize, fontFamily)
 }
 
 function extractTitle(markdown: string): string {
@@ -155,6 +193,55 @@ function hexToRgba(hex: string, alpha: number): string {
 function clamp(value: number, min = 0, max = 1): number {
   return Math.max(min, Math.min(max, value))
 }
+
+interface InlineRule {
+  important: boolean
+  order: number
+  property: string
+  specificity: number
+  value: string
+}
+
+// Only inline nodes that materially affect WeChat rendering. Let inherited
+// typography flow through the root container instead of bloating every child.
+const WECHAT_INLINE_SELECTOR = [
+  `section`,
+  `h1`,
+  `h2`,
+  `h3`,
+  `h4`,
+  `h5`,
+  `h6`,
+  `p`,
+  `strong`,
+  `blockquote`,
+  `ul`,
+  `ol`,
+  `li`,
+  `table`,
+  `thead`,
+  `tbody`,
+  `tr`,
+  `td`,
+  `th`,
+  `pre`,
+  `code`,
+  `img`,
+  `figcaption`,
+  `hr`,
+  `a`,
+  `em`,
+  `.markdown-alert`,
+  `[class^="alert-title-"]`,
+  `[class*=" alert-title-"]`,
+  `[class^="alert-icon-"]`,
+  `[class*=" alert-icon-"]`,
+  `.hljs`,
+  `.code__pre`,
+  `.mac-sign`,
+  `.preview-table`,
+  `.preview-wrapper`,
+].join(`,`)
 
 // Some renderer fragments still emit inline style attributes. When the same
 // declaration repeats, rewrite those nodes to a shared class rule in <head>.
@@ -219,6 +306,200 @@ function normalizeInlineStyle(style: string): string {
 function appendClassName(element: Element, className: string) {
   const existing = element.getAttribute(`class`)
   element.setAttribute(`class`, existing ? `${existing} ${className}` : className)
+}
+
+// WeChat keeps inline style far more reliably than <style>. Apply the final
+// rule cascade directly onto each matched element and then drop selector-based CSS.
+function inlineStylesForWeChat(window: Window, output: Element) {
+  const { document } = window
+  const collected = new Map<Element, Map<string, InlineRule>>()
+  let order = 0
+
+  for (const sheet of Array.from(document.styleSheets)) {
+    let rules: CSSRuleList
+    try {
+      rules = sheet.cssRules
+    }
+    catch {
+      continue
+    }
+
+    order = collectInlineRules(document, output, rules, collected, order)
+  }
+
+  for (const element of [output, ...Array.from(output.querySelectorAll(`*`))]) {
+    if (element.tagName.toLowerCase() === `style`)
+      continue
+
+    if (!shouldInlineForWeChat(element, output))
+      continue
+
+    const generated = serializeInlineRules(collected.get(element))
+    const existing = element.getAttribute(`style`)?.trim()
+    const merged = [generated, existing].filter(Boolean).join(`;`)
+
+    if (merged)
+      element.setAttribute(`style`, merged)
+    else
+      element.removeAttribute(`style`)
+  }
+}
+
+function stripWeChatOnlyAttributes(output: Element) {
+  output.querySelectorAll(`style`).forEach(node => node.remove())
+
+  for (const element of [output, ...Array.from(output.querySelectorAll(`*`))]) {
+    element.removeAttribute(`class`)
+    element.removeAttribute(`data-heading`)
+    element.removeAttribute(`id`)
+  }
+}
+
+function enforceWeChatThemeAccents(output: Element, primaryColor: string) {
+  const accented = output.querySelectorAll(`h1, h2, h3, h4, h5, h6, strong`)
+  accented.forEach((element) => {
+    const merged = normalizeInlineStyle(`${element.getAttribute(`style`) ?? ``};color:${primaryColor}`)
+    if (merged)
+      element.setAttribute(`style`, merged)
+  })
+}
+
+function collectInlineRules(
+  document: Document,
+  output: Element,
+  rules: CSSRuleList,
+  collected: Map<Element, Map<string, InlineRule>>,
+  order: number,
+) {
+  for (const rule of Array.from(rules)) {
+    if (rule.type === 4 || rule.type === 12)
+      order = collectInlineRules(document, output, (rule as CSSMediaRule).cssRules, collected, order)
+
+    if (rule.type !== 1)
+      continue
+
+    const styleRule = rule as CSSStyleRule
+    const selectors = styleRule.selectorText.split(`,`).map(selector => selector.trim()).filter(Boolean)
+
+    for (const selector of selectors) {
+      if (selector.includes(`::`) || selector.includes(`:before`) || selector.includes(`:after`))
+        continue
+
+      let matched: NodeListOf<Element>
+      try {
+        matched = document.querySelectorAll(selector)
+      }
+      catch {
+        continue
+      }
+
+      const specificity = calculateSpecificity(selector)
+      for (const element of Array.from(matched)) {
+        if (element !== output && !output.contains(element))
+          continue
+
+        if (!shouldInlineForWeChat(element, output))
+          continue
+
+        const styleMap = collected.get(element) ?? new Map<string, InlineRule>()
+
+        for (const property of getExplicitRuleProperties(styleRule.style)) {
+          const value = styleRule.style.getPropertyValue(property).trim()
+          if (!value)
+            continue
+
+          const nextRule: InlineRule = {
+            property,
+            value,
+            important: styleRule.style.getPropertyPriority(property) === `important`,
+            specificity,
+            order,
+          }
+
+          const previous = styleMap.get(property)
+          if (!previous || shouldOverrideInlineRule(previous, nextRule))
+            styleMap.set(property, nextRule)
+        }
+
+        collected.set(element, styleMap)
+      }
+    }
+
+    order++
+  }
+
+  return order
+}
+
+function shouldOverrideInlineRule(previous: InlineRule, next: InlineRule) {
+  if (previous.important !== next.important)
+    return next.important
+
+  if (previous.specificity !== next.specificity)
+    return next.specificity > previous.specificity
+
+  return next.order >= previous.order
+}
+
+function serializeInlineRules(rules?: Map<string, InlineRule>) {
+  if (!rules || rules.size === 0)
+    return ``
+
+  return Array.from(rules.values())
+    .sort((a, b) => a.order - b.order)
+    .map(rule => `${rule.property}:${rule.value}${rule.important ? ` !important` : ``}`)
+    .join(`;`)
+}
+
+function getExplicitRuleProperties(style: CSSStyleDeclaration) {
+  const properties = Array.from(style)
+  const present = new Set(properties)
+  return properties.filter(property => !isRedundantLonghandProperty(property, present))
+}
+
+function isRedundantLonghandProperty(property: string, present: Set<string>) {
+  if (present.has(`margin`) && property.startsWith(`margin-`))
+    return true
+
+  if (present.has(`padding`) && property.startsWith(`padding-`))
+    return true
+
+  if (present.has(`background`) && property.startsWith(`background-`))
+    return true
+
+  if (present.has(`border`) && property.startsWith(`border-`))
+    return true
+
+  const borderSides = [`top`, `right`, `bottom`, `left`] as const
+  for (const side of borderSides) {
+    if (present.has(`border-${side}`) && property.startsWith(`border-${side}-`))
+      return true
+  }
+
+  return false
+}
+
+function calculateSpecificity(selector: string) {
+  const cleaned = selector
+    .replace(/:not\(([^)]*)\)/g, ` $1 `)
+    .replace(/::?[a-z-]+(\([^)]*\))?/gi, ` `)
+
+  const idCount = (cleaned.match(/#[\w-]+/g) || []).length
+  const classCount = (cleaned.match(/\.[\w-]+/g) || []).length
+    + (cleaned.match(/\[[^\]]+\]/g) || []).length
+  const elementCount = (cleaned.match(/(^|[\s>+~])([a-z][\w-]*)/gi) || []).length
+
+  return idCount * 100 + classCount * 10 + elementCount
+}
+
+function shouldInlineForWeChat(element: Element, output: Element) {
+  if (element === output)
+    return true
+
+  if (element.hasAttribute(`style`))
+    return true
+
+  return element.matches(WECHAT_INLINE_SELECTOR)
 }
 
 // Core post-processing may still inject body-level <style> tags and repeated

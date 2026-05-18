@@ -15,7 +15,8 @@ Arguments:
 Options:
   -o, --output FILE    Write output to FILE (stdout if omitted)
   -t, --theme NAME     Theme: default, grace, simple (default: "default")
-  --full               Output a complete HTML5 document with inline styles for WeChat
+  --full               Output a complete HTML5 document for browsers
+  --wechat             Output a WeChat-friendly HTML fragment with inline styles
   --mac-code           Enable macOS-style code block headers
   --line-numbers       Show line numbers in code blocks
   --cite               Convert links to citation footnotes
@@ -26,7 +27,7 @@ Options:
 Examples:
   md2html README.md
   md2html --full --theme grace -o output.html README.md
-  cat article.md | md2html --full > output.html
+  cat article.md | md2html --wechat > output.html
 `.trim()
 
 interface Args {
@@ -34,6 +35,7 @@ interface Args {
   output?: string
   theme: 'default' | 'grace' | 'simple'
   full: boolean
+  wechat: boolean
   macCode: boolean
   lineNumbers: boolean
   cite: boolean
@@ -43,6 +45,7 @@ interface Args {
 const DEFAULT_ARGS: Args = {
   theme: `default`,
   full: false,
+  wechat: false,
   macCode: false,
   lineNumbers: false,
   cite: false,
@@ -90,6 +93,9 @@ function parseArgs(argv: string[]): Args {
       case `--full`:
         args.full = true
         break
+      case `--wechat`:
+        args.wechat = true
+        break
       case `--mac-code`:
         args.macCode = true
         break
@@ -130,6 +136,7 @@ function main() {
   const html = render(markdown, {
     theme: args.theme,
     full: args.full,
+    wechat: args.wechat,
     isMacCodeBlock: args.macCode,
     isShowLineNumber: args.lineNumbers,
     citeStatus: args.cite,
