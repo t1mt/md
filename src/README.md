@@ -46,21 +46,21 @@ md2html -v
 # 管道输入
 cat article.md | ./dist/md2html.mjs
 
-# 生成完整 HTML5 文档（样式内联，适合公众号）
+# 生成完整 HTML5 文档（共享主题 CSS + 去重后的必要内联）
 ./dist/md2html.mjs --full --theme grace -o output.html README.md
 ```
 
 ## 选项
 
-| 选项                | 说明                                        |
-| ------------------- | ------------------------------------------- |
-| `-o, --output FILE` | 输出到文件（默认 stdout）                   |
-| `-t, --theme NAME`  | 主题：`default`、`grace`、`simple`          |
-| `--full`            | 输出完整 HTML5 文档，并将主题样式内联到元素 |
-| `--mac-code`        | macOS 风格代码块头部                        |
-| `--line-numbers`    | 代码块显示行号                              |
-| `--cite`            | 链接转脚注引用                              |
-| `--count`           | 文首显示阅读时间                            |
+| 选项                | 说明                                                                          |
+| ------------------- | ----------------------------------------------------------------------------- |
+| `-o, --output FILE` | 输出到文件（默认 stdout）                                                     |
+| `-t, --theme NAME`  | 主题：`default`、`grace`、`simple`                                            |
+| `--full`            | 输出完整 HTML5 文档：主题样式放入 `<head><style>`，重复内联样式抽成共享 class |
+| `--mac-code`        | macOS 风格代码块头部                                                          |
+| `--line-numbers`    | 代码块显示行号                                                                |
+| `--cite`            | 链接转脚注引用                                                                |
+| `--count`           | 文首显示阅读时间                                                              |
 
 ## 文件结构
 
@@ -68,5 +68,6 @@ cat article.md | ./dist/md2html.mjs
 src/cli/
 ├── build.mjs   # esbuild 构建脚本
 ├── index.ts    # CLI 入口（参数解析、I/O）
-└── render.ts   # 渲染封装（调用 @md/core）
+├── render.ts   # 渲染封装（调用 @md/core）
+└── theme-overrides.ts # CLI 专用主题补丁
 ```

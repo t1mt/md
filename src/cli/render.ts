@@ -4,6 +4,7 @@ import { postProcessHtml, renderMarkdown } from '@md/core/utils'
 import { defaultStyleConfig } from '@md/shared/configs/style'
 import { baseCSSContent, themeMap } from '@md/shared/configs/theme-css'
 import { JSDOM } from 'jsdom'
+import { CLI_THEME_OVERRIDES } from './theme-overrides'
 
 setupCliGlobals()
 
@@ -58,26 +59,30 @@ function buildThemeCSS(theme: ThemeName, primaryColor: string, fontSize: string,
   const scopedBase = wrapCSSWithScope(baseCSSContent)
   const scopedTheme = wrapCSSWithScope(themeCSS)
 
-  const combined = [variablesCSS, scopedBase, scopedTheme].join(`\n`)
+  const overrideCSS = CLI_THEME_OVERRIDES[theme] ?? ``
+  const scopedOverride = overrideCSS ? wrapCSSWithScope(overrideCSS) : ``
+  const combined = [variablesCSS, scopedBase, scopedTheme, scopedOverride].filter(Boolean).join(`\n`)
   return normalizeWeChatCSS(processCSS(combined))
 }
 
 function renderFullDocument(markdown: string, html: string, theme: ThemeName, primaryColor: string, fontSize: string, fontFamily: string): string {
   const title = extractTitle(markdown)
   const css = buildThemeCSS(theme, primaryColor, fontSize, fontFamily)
-  const inlinedHtml = inlineThemeStyles(html, css)
 
-  return `<!DOCTYPE html>
+  const documentHtml = `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${escapeHtml(title)}</title>
+  <style>${css}</style>
 </head>
 <body>
-  <div id="output">${inlinedHtml}</div>
+  <div id="output">${html}</div>
 </body>
 </html>`
+
+  return compactRenderedDocument(documentHtml)
 }
 
 export function render(markdown: string, options: RenderOptions = {}): string {
@@ -147,110 +152,137 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${clamp(alpha)})`
 }
 
-function inlineThemeStyles(html: string, css: string): string {
-  const dom = createDom(html, css)
-  const baselineDom = createDom(html)
-  const { document } = dom.window
-  const output = document.querySelector(`#output`)
-  const baselineOutput = baselineDom.window.document.querySelector(`#output`)
-  if (!output || !baselineOutput)
-    return html
+function clamp(value: number, min = 0, max = 1): number {
+  return Math.max(min, Math.min(max, value))
+}
 
-  const propsByElement = collectStyleProperties(dom)
-  const elements = [output, ...Array.from(output.querySelectorAll(`*`))]
-  const baselineElements = [baselineOutput, ...Array.from(baselineOutput.querySelectorAll(`*`))]
+// Some renderer fragments still emit inline style attributes. When the same
+// declaration repeats, rewrite those nodes to a shared class rule in <head>.
+function extractSharedInlineStyles(output: Element): string {
+  const styleGroups = new Map<string, Element[]>()
+  const styledElements = [output, ...Array.from(output.querySelectorAll(`[style]`))]
 
-  elements.forEach((element, index) => {
-    const baselineElement = baselineElements[index]
-    const props = propsByElement.get(element)
-    if (!baselineElement || !props?.size)
+  styledElements.forEach((element) => {
+    const style = element.getAttribute(`style`)
+    if (!style)
       return
 
-    const computed = dom.window.getComputedStyle(element)
-    const baselineComputed = baselineDom.window.getComputedStyle(baselineElement)
-
-    props.forEach((prop) => {
-      const value = computed.getPropertyValue(prop).trim()
-      const baselineValue = baselineComputed.getPropertyValue(prop).trim()
-      if (!value || value === baselineValue)
-        return
-      element.setAttribute(`style`, mergeInlineStyle(element.getAttribute(`style`), prop, value))
-    })
-  })
-
-  output.querySelectorAll(`style`).forEach(node => node.remove())
-  return output.innerHTML.trim()
-}
-
-function createDom(html: string, css?: string): JSDOM {
-  const styleTag = css ? `<style>${css}</style>` : ``
-  return new JSDOM(`<!DOCTYPE html><html><head>${styleTag}</head><body><div id="output">${html}</div></body></html>`)
-}
-
-function collectStyleProperties(dom: JSDOM): Map<Element, Set<string>> {
-  const propsByElement = new Map<Element, Set<string>>()
-  const { document, CSSRule } = dom.window
-
-  const collectRules = (rules: CSSRuleList) => {
-    Array.from(rules).forEach((rule) => {
-      if (rule.type === CSSRule.STYLE_RULE) {
-        addStyleRuleProperties(document, rule as CSSStyleRule, propsByElement)
-        return
-      }
-
-      if (`cssRules` in rule && (rule as CSSMediaRule).cssRules)
-        collectRules((rule as CSSMediaRule).cssRules)
-    })
-  }
-
-  Array.from(document.styleSheets).forEach((sheet) => {
-    try {
-      collectRules(sheet.cssRules)
+    const normalizedStyle = normalizeInlineStyle(style)
+    if (!normalizedStyle) {
+      element.removeAttribute(`style`)
+      return
     }
-    catch {}
+
+    element.setAttribute(`style`, normalizedStyle)
+    const group = styleGroups.get(normalizedStyle) ?? []
+    group.push(element)
+    styleGroups.set(normalizedStyle, group)
   })
 
-  return propsByElement
+  const rules: string[] = []
+  let classIndex = 0
+
+  for (const [style, elements] of styleGroups.entries()) {
+    if (elements.length < 2)
+      continue
+
+    const className = `md2html-s${++classIndex}`
+    rules.push(`.${className}{${style}}`)
+    elements.forEach((element) => {
+      appendClassName(element, className)
+      element.removeAttribute(`style`)
+    })
+  }
+
+  return rules.join(``)
 }
 
-function addStyleRuleProperties(document: Document, rule: CSSStyleRule, propsByElement: Map<Element, Set<string>>) {
-  if (!rule.selectorText || rule.selectorText.includes(`::`))
-    return
-
-  let elements: NodeListOf<Element>
-  try {
-    elements = document.querySelectorAll(rule.selectorText)
-  }
-  catch {
-    return
-  }
-
-  const props = Array.from(rule.style)
-  if (!props.length)
-    return
-
-  elements.forEach((element) => {
-    const existing = propsByElement.get(element) ?? new Set<string>()
-    props.forEach(prop => existing.add(prop))
-    propsByElement.set(element, existing)
-  })
-}
-
-function mergeInlineStyle(existing: string | null, prop: string, value: string): string {
+function normalizeInlineStyle(style: string): string {
   const pairs = new Map<string, string>()
-  for (const segment of (existing ?? ``).split(`;`)) {
+  for (const segment of style.split(`;`)) {
     const idx = segment.indexOf(`:`)
     if (idx === -1)
       continue
+
     const key = segment.slice(0, idx).trim()
-    const val = segment.slice(idx + 1).trim()
-    if (key && val)
-      pairs.set(key, val)
+    const value = segment.slice(idx + 1).trim()
+    if (key && value)
+      pairs.set(key, value)
   }
-  pairs.set(prop, value)
-  return Array.from(pairs.entries()).map(([key, val]) => `${key}: ${val}`).join(`; `)
+
+  return Array.from(pairs.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, value]) => `${key}:${value}`)
+    .join(`;`)
 }
 
-function clamp(value: number, min = 0, max = 1): number {
-  return Math.max(min, Math.min(max, value))
+function appendClassName(element: Element, className: string) {
+  const existing = element.getAttribute(`class`)
+  element.setAttribute(`class`, existing ? `${existing} ${className}` : className)
+}
+
+// Core post-processing may still inject body-level <style> tags and repeated
+// inline styles. Hoist those styles into <head> and dedupe repeated inline
+// declarations into shared classes to keep the exported file small.
+function compactRenderedDocument(html: string): string {
+  const dom = new JSDOM(html)
+  const { document } = dom.window
+  const head = document.querySelector(`head`)
+  const output = document.querySelector(`#output`)
+  if (!head || !output)
+    return html
+
+  moveEmbeddedStylesToHead(document, head, output)
+  mergeHeadStyles(document, head)
+  const sharedCss = extractSharedInlineStyles(output)
+  if (sharedCss) {
+    const style = document.createElement(`style`)
+    style.textContent = sharedCss
+    head.appendChild(style)
+  }
+
+  return dom.serialize()
+}
+
+// postProcessHtml may append local <style> tags next to generated content.
+// Hoist them into <head> so the body stays copy/paste friendly for WeChat.
+function moveEmbeddedStylesToHead(document: Document, head: Element, output: Element) {
+  const styleNodes = Array.from(output.querySelectorAll(`style`))
+  const existing = new Set(
+    Array.from(head.querySelectorAll(`style`))
+      .map(node => node.textContent?.trim())
+      .filter((text): text is string => Boolean(text)),
+  )
+
+  for (const node of styleNodes) {
+    const text = node.textContent?.trim()
+    node.remove()
+    if (!text || existing.has(text))
+      continue
+
+    const style = document.createElement(`style`)
+    style.textContent = text
+    head.appendChild(style)
+    existing.add(text)
+  }
+}
+
+function mergeHeadStyles(document: Document, head: Element) {
+  const styleNodes = Array.from(head.querySelectorAll(`style`))
+  if (styleNodes.length <= 1)
+    return
+
+  const merged = styleNodes
+    .map(node => node.textContent?.trim())
+    .filter((text): text is string => Boolean(text))
+    .join(`\n`)
+
+  styleNodes.forEach(node => node.remove())
+
+  if (!merged)
+    return
+
+  const style = document.createElement(`style`)
+  style.textContent = merged
+  head.appendChild(style)
 }
